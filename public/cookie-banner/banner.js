@@ -30,6 +30,9 @@
  *
  * Public API: window.VgcCookieConsent.openSettings() reopens the panel from a
  * footer link at any time, so a decision can be changed or withdrawn.
+ *
+ * 23.12.2026 (v1.1.1): Zwangsfenster wie umzugsprofilinz.at -- ohne Antwort sperrt ein modales
+ * <dialog> die Seite, auf den Rechtsseiten nur eine nicht sperrende Leiste unten.
  */
 (function () {
   'use strict';
@@ -71,11 +74,15 @@
   var state = {
     lang: pageLocale,
     view: 'main', // 'main' | 'settings'
+    mode: 'modal', // 'modal' (sperrt die Seite) | 'bar' (Leiste unten)
     choice: { necessary: true, statistics: false, marketing: false }
   };
 
   var hostEl = null;
   var shadowRoot = null;
+  var hideTimer = null;
+  // Merkt die Antwort auch dann, wenn localStorage nicht schreibbar ist (Safari privat).
+  var decidedLocale = null;
 
   // ------------------------------------------------------------------
   // Storage helpers — always wrapped: private mode / blocked storage throws.
@@ -184,6 +191,47 @@
       ad_user_data: choice.marketing ? 'granted' : 'denied',
       ad_personalization: choice.marketing ? 'granted' : 'denied'
     });
+    // Ablehnung/Widerruf: Google-Cookies aus einer frueheren Zustimmung entfernen.
+    if (!choice.statistics) removeCookies(/^_ga(_|$)/);
+    if (!choice.marketing) {
+      removeCookies(/^_gcl_/);
+      try { window.localStorage.removeItem('_gcl_ls'); } catch (e) { /* kein Speicher */ }
+    }
+  }
+
+  function removeCookies(pattern) {
+    var host = window.location.hostname;
+    var domains = ['', ';domain=' + host, ';domain=' + host.split('.').slice(-2).join('.')];
+    document.cookie.split(';').forEach(function (pair) {
+      var name = pair.split('=')[0].trim();
+      if (!pattern.test(name)) return;
+      domains.forEach(function (domain) {
+        document.cookie = name + '=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/' + domain;
+      });
+    });
+  }
+
+  // ------------------------------------------------------------------
+  // Page lock -- wirkt schon im <head>, bevor document.body und der Dialog existieren.
+  // Das Banner-Host bleibt klickbar, weil :host{all:initial} das geerbte
+  // pointer-events:none zuruecksetzt.
+  // ------------------------------------------------------------------
+  function hasAnswer() {
+    return decidedLocale === pageLocale || !!readStoredConsent(pageLocale);
+  }
+
+  function setLock(on) {
+    var root = document.documentElement;
+    if (on && !document.getElementById('vc-lock-style')) {
+      var style = document.createElement('style');
+      style.id = 'vc-lock-style';
+      style.textContent =
+        'html.vc-lock{scrollbar-gutter:stable;}' +
+        'html.vc-lock,html.vc-lock body{overflow:hidden !important;}' +
+        'html.vc-lock body{pointer-events:none !important;}';
+      document.head.appendChild(style);
+    }
+    root.classList.toggle('vc-lock', on);
   }
 
   // ------------------------------------------------------------------
@@ -241,20 +289,21 @@
       '<style>' +
       ':host{all:initial;}' +
       '*,*::before,*::after{box-sizing:border-box;}' +
-      '.vc-root{position:fixed;left:0;right:0;bottom:0;z-index:2147483000;display:flex;flex-direction:column;' +
-      'max-height:100dvh;' +
-      "font-family:'Inter Variable','Inter',system-ui,-apple-system,sans-serif;" +
-      'animation:vc-in .5s cubic-bezier(0.16,1,0.3,1);' +
-      // Dismiss transition (slide-down + fade): the entrance is a keyframe
-      // @animation that plays once on insertion and is finished long before a
-      // visitor clicks a button, so adding a `transition` here for the SAME
-      // transform/opacity properties does not fight it. hide() below toggles
-      // .vc-leaving after a decision to slide the bar back down and fade it,
-      // THEN sets display:none once that finishes (see hide()).
+      // left/top + 100vw/100dvh statt right/bottom: ist die Seite am Handy breiter als der
+      // Bildschirm, richtet sich right/bottom nach dem breiteren Layout-Viewport.
+      '.vc-root{position:fixed;left:0;top:0;right:auto;bottom:auto;z-index:2147483000;margin:0;border:0;padding:0;' +
+      'width:100vw;max-width:none;height:100vh;height:100dvh;max-height:none;overflow:hidden;background:transparent;color:inherit;' +
+      "font-family:'Inter Variable','Inter',system-ui,-apple-system,sans-serif;}" +
+      '.vc-root[open]{display:flex;flex-direction:column;justify-content:flex-end;}' +
+      '.vc-root::backdrop{background:rgba(26,18,11,.74);-webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px);}' +
+      '.vc-bar-mode{pointer-events:none;}' +
+      // Dismiss transition (slide-down + fade): .vc-leaving, then close, see hide().
+      '.vc-card{display:flex;flex-direction:column;min-height:0;max-height:100%;pointer-events:auto;' +
       'transition:transform .32s cubic-bezier(0.4,0,1,1),opacity .28s ease-in;}' +
+      '.vc-enter .vc-card{animation:vc-in .5s cubic-bezier(0.16,1,0.3,1);}' +
       '@keyframes vc-in{from{transform:translateY(102%);}to{transform:translateY(0);}}' +
-      '.vc-root.vc-leaving{transform:translateY(102%);opacity:0;pointer-events:none;}' +
-      '@media (prefers-reduced-motion: reduce){.vc-root{animation:none;transition:none;}}' +
+      '.vc-leaving .vc-card{transform:translateY(102%);opacity:0;pointer-events:none;}' +
+      '@media (prefers-reduced-motion: reduce){.vc-enter .vc-card{animation:none;}.vc-card,.vc-btn,.vc-tog-track,.vc-tog-thumb,.vc-lang{transition:none;}}' +
 
       // ---- The bar (main + action row) ----------------------------------
       '.vc-bar{position:relative;display:flex;align-items:center;gap:20px 28px;flex-wrap:wrap;' +
@@ -270,6 +319,13 @@
       // the sole element that ever shrinks/scrolls. No effect in the main view
       // (there .vc-bar is .vc-root's only child, nothing competes for space).
       'flex-shrink:0;}' +
+      // Text scrollt innen, Links und Knoepfe bleiben sichtbar.
+      '.vc-text{overflow-y:auto;overscroll-behavior:contain;touch-action:pan-y;min-height:0;max-height:min(34vh,300px);}' +
+      '.vc-text:focus-visible,.vc-cats:focus-visible{outline:2px solid ' + cream + ';outline-offset:-2px;}' +
+      '.vc-title:focus,.vc-lead:focus{outline:none;}' +
+      // Zwei gleich grosse Flaechen nebeneinander (DSGVO-Gleichwertigkeit)
+      '.vc-actions.is-choice{display:grid;grid-template-columns:1fr 1fr;}' +
+      '.vc-actions.is-choice .vc-btn-ghost{grid-column:1 / -1;}' +
       // Fine top edge to lift the bar off page content.
       '.vc-bar::before{content:"";position:absolute;inset:0 0 auto 0;height:1px;' +
       'background:linear-gradient(90deg,rgba(255,255,255,.34),rgba(255,255,255,.08));}' +
@@ -312,11 +368,9 @@
       'transition:background-color .16s cubic-bezier(0.16,1,0.3,1),color .16s,border-color .16s,transform .09s ease-out;}' +
       '.vc-btn:active{transform:translateY(1px);}' +
       '.vc-btn:focus-visible{outline:2px solid ' + espresso + ';outline-offset:2px;}' +
-      // Reject + Accept are BOTH solid, equal size = equal prominence (DSGVO).
+      // Reject + Accept use the SAME class = equal prominence (DSGVO).
       '.vc-btn-accept{background:' + espresso + ';color:' + cream + ';border-color:' + espresso + ';}' +
       '.vc-btn-accept:hover{background:#25190f;}' +
-      '.vc-btn-reject{background:' + cream + ';color:' + inkOnCream + ';border-color:' + cream + ';}' +
-      '.vc-btn-reject:hover{background:#fffdfa;}' +
       // Settings = outlined ghost on the orange, clearly a tertiary action.
       '.vc-btn-ghost{background:transparent;color:' + cream + ';border-color:' + hairline + ';}' +
       '.vc-btn-ghost:hover{border-color:' + cream + ';background:rgba(247,242,236,.08);}' +
@@ -371,25 +425,41 @@
       '.vc-btn-ghost{flex:1 1 100%;}' +
       '.vc-bar-note{flex:1 1 100%;}' +
       '}' +
-      // ---- Small phones: the bar was tall enough to cover most of the
-      // hero (logo row + 2-line intro + meta row + 3 full-width stacked
-      // buttons). Trims every dimension and puts Accept/Reject side by side
-      // so the whole bar stays a compact strip, the hero stays visible above
-      // it, and every control is still comfortably tappable. A max-height +
-      // internal scroll is a hard safety net in case content still overflows
-      // (e.g. a very long translated intro) -- it never becomes full-screen.
+      // ---- Small phones: compact; the intro scrolls inside, buttons stay visible.
       '@media (max-width:480px){' +
-      '.vc-root{max-height:72dvh;}' +
-      '.vc-bar{gap:8px;padding:10px 14px 12px;max-height:72dvh;overflow-y:auto;overscroll-behavior:contain;}' +
+      '.vc-bar{gap:8px;padding:10px 14px 12px;padding-bottom:max(12px,env(safe-area-inset-bottom));}' +
       '.vc-mark{height:26px;width:calc(26px * 157 / 60);}' +
-      '.vc-intro{font-size:12px;line-height:1.42;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;}' +
+      '.vc-intro{font-size:12px;line-height:1.42;}' +
       '.vc-meta{gap:4px 12px;margin-top:0;}' +
       '.vc-foot-links{gap:12px;}' +
       '.vc-foot-links a{font-size:10.5px;}' +
       '.vc-lang{font-size:10.5px;padding:2px 6px;}' +
       '.vc-actions{gap:8px;}' +
-      '.vc-btn{padding:10px 12px;font-size:12.5px;flex:1 1 calc(50% - 4px);}' +
-      '.vc-btn-ghost{flex:1 1 100%;padding:8px 12px;}' +
+      '.vc-btn{padding:10px 12px;font-size:12.5px;min-height:44px;}' +
+      '.vc-btn-ghost{flex:1 1 100%;padding:8px 12px;min-height:36px;}' +
+      '.vc-lead{gap:10px;}.vc-mark{display:none;}' +
+      '.vc-cats{max-height:none;}' +
+      '}' +
+      // Schmal: Text und Knoepfe untereinander, der Text gibt nach (scrollt)
+      '@media (max-width:720px){' +
+      '.vc-card>.vc-bar:only-child{flex:0 1 auto;min-height:0;flex-direction:column;flex-wrap:nowrap;align-items:stretch;}' +
+      '.vc-bar:only-child .vc-lead{flex:0 1 auto;min-height:0;min-width:0;align-items:stretch;}' +
+      '.vc-lead-text{min-height:0;}.vc-actions{flex:0 0 auto;}.vc-meta{flex:0 0 auto;}' +
+      '.vc-text{flex:0 1 auto;max-height:30vh;}' +
+      '}' +
+      // Quer am Handy
+      '@media (max-height:480px){' +
+      '.vc-bar{padding-top:10px;padding-bottom:10px;}.vc-text{max-height:28vh;}' +
+      '.vc-panel-head{padding-top:8px;}.vc-bar-note{display:none;}' +
+      '.vc-btn{padding-top:8px;padding-bottom:8px;}' +
+      '}' +
+      // Nicht sperrende Leiste auf Rechtsseiten: kompakt (~40% Hoehe)
+      '@media (max-width:720px),(max-height:480px){' +
+      '.vc-bar-mode .vc-card{max-height:min(40vh,250px);max-height:min(40dvh,250px);}' +
+      '.vc-bar-mode .vc-mark{display:none;}' +
+      '.vc-bar-mode .vc-bar{gap:6px;padding:8px 14px;}' +
+      '.vc-bar-mode .vc-btn{min-height:36px;padding-top:6px;padding-bottom:6px;}' +
+      '.vc-bar-mode .vc-card:has(.vc-cats){max-height:min(82dvh,560px);}' +
       '}' +
       '</style>'
     );
@@ -482,8 +552,8 @@
       inner =
         '<div class="vc-panel">' +
         '<div class="vc-panel-head">' + markImg('vc-mark-sm', texts) +
-        '<h2 class="vc-title">' + escapeHtml(texts.title || config.companyName || '') + '</h2></div>' +
-        '<div class="vc-cats">' +
+        '<h2 class="vc-title" tabindex="-1">' + escapeHtml(texts.title || config.companyName || '') + '</h2></div>' +
+        '<div class="vc-cats" tabindex="0">' +
         CATEGORY_ORDER.map(function (k) { return categoryMarkup(k, texts); }).join('') +
         '</div>' +
         '<div class="vc-panel-head" style="padding-top:2px;padding-bottom:16px">' + metaMarkup(texts) + '</div>' +
@@ -498,26 +568,88 @@
     } else {
       inner =
         '<div class="vc-bar">' +
-        '<div class="vc-lead">' + markImg('vc-mark', texts) +
-        '<div class="vc-lead-text">' + introMarkup(texts) + metaMarkup(texts) + '</div>' +
+        '<div class="vc-lead" tabindex="-1">' + markImg('vc-mark', texts) +
+        '<div class="vc-lead-text"><div class="vc-text" tabindex="0">' + introMarkup(texts) + '</div>' + metaMarkup(texts) + '</div>' +
         '</div>' +
-        '<div class="vc-actions">' +
-        '<button type="button" class="vc-btn vc-btn-reject" data-action="reject">' + escapeHtml(b.reject) + '</button>' +
+        '<div class="vc-actions is-choice">' +
+        '<button type="button" class="vc-btn vc-btn-accept" data-action="reject">' + escapeHtml(b.reject) + '</button>' +
         '<button type="button" class="vc-btn vc-btn-accept" data-action="acceptAll">' + escapeHtml(b.acceptAll) + '</button>' +
         '<button type="button" class="vc-btn vc-btn-ghost" data-action="customize">' + escapeHtml(b.customize) + '</button>' +
         '</div>' +
         '</div>';
     }
 
+    var modal = state.mode === 'modal';
+    var previous = shadowRoot.querySelector('.vc-root');
+    // Einblenden nur beim ersten Erscheinen, nicht bei jedem Ansichtswechsel.
+    var enter = !previous || previous.className.indexOf(modal ? 'vc-modal' : 'vc-bar-mode') === -1;
+
     shadowRoot.innerHTML =
       styleBlock() +
-      '<div class="vc-root" role="dialog" aria-modal="false" aria-label="' + label + '">' +
-      inner +
-      '</div>';
+      '<dialog class="vc-root ' + (modal ? 'vc-modal' : 'vc-bar-mode') + (enter ? ' vc-enter' : '') + '"' +
+      (modal ? ' aria-modal="true" closedby="none"' : '') +
+      ' lang="' + escapeHtml(state.lang) + '" aria-label="' + label + '">' +
+      '<div class="vc-card">' + inner + '</div>' +
+      '</dialog>';
 
     shadowRoot.addEventListener('click', onClick);
     shadowRoot.addEventListener('change', onChange);
+    openDialog(shadowRoot.querySelector('dialog'), modal);
   }
+
+  function openDialog(dialog, modal) {
+    // Leiste: nur das Attribut, kein show() -- sonst wuerde der Fokus gestohlen.
+    if (!modal || typeof dialog.showModal !== 'function') {
+      dialog.setAttribute('open', '');
+    } else {
+      dialog.showModal();
+      // Chrome/Android schliessen beim zweiten Escape bzw. per Zurueck-Geste trotz cancel.
+      dialog.addEventListener('cancel', function (ev) {
+        ev.preventDefault();
+        if (hasAnswer()) hideBanner();
+      });
+      dialog.addEventListener('close', function () {
+        if (dialog.isConnected && !dialog.open && !hasAnswer()) {
+          dialog.showModal();
+          focusTitle();
+        }
+      });
+    }
+    if (modal) focusTitle();
+  }
+
+  function focusTitle() {
+    var title = shadowRoot && shadowRoot.querySelector('.vc-title,.vc-lead');
+    if (title) title.focus({ preventScroll: true });
+  }
+
+  // Tastatur: Tab laeuft im Dialog im Kreis; Escape schliesst nur, wenn schon geantwortet wurde.
+  document.addEventListener('keydown', function (ev) {
+    var dialog = shadowRoot && shadowRoot.querySelector('dialog.vc-modal[open]');
+    if (!dialog) {
+      // Seite laedt noch: gesperrt, aber der Dialog steht noch nicht. Browser-Kuerzel bleiben frei.
+      var locked = document.documentElement.classList.contains('vc-lock');
+      if (locked && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !/^F\d+$/.test(ev.key)) ev.preventDefault();
+      return;
+    }
+    if (ev.key === 'Escape' || ev.key === 'Esc') {
+      ev.preventDefault();
+      if (hasAnswer()) hideBanner();
+    } else if (ev.key === 'Tab') {
+      ev.preventDefault();
+      var items = Array.prototype.slice.call(
+        dialog.querySelectorAll('button,a[href],input:not([disabled]),[tabindex]')
+      );
+      var active = shadowRoot.activeElement;
+      var step = ev.shiftKey ? -1 : 1;
+      var i = items.indexOf(active) + step;
+      // Titel (tabindex -1) steht in der Liste, wird aber uebersprungen.
+      if (i < 0) i = items.length - 1;
+      if (i >= items.length) i = 0;
+      while (items[i].getAttribute('tabindex') === '-1') i = (i + step + items.length) % items.length;
+      items[i].focus();
+    }
+  }, true);
 
   function onClick(evt) {
     var langEl = evt.target.closest ? evt.target.closest('[data-lang]') : null;
@@ -527,6 +659,11 @@
         state.lang = lang;
         render();
       }
+      return;
+    }
+    // Klick auf die Abdunkelung: nur wenn schon geantwortet wurde.
+    if (evt.target.nodeName === 'DIALOG' && hasAnswer()) {
+      hideBanner();
       return;
     }
     var actionEl = evt.target.closest ? evt.target.closest('[data-action]') : null;
@@ -561,39 +698,50 @@
     // Stored against pageLocale (the URL actually being viewed), not state.lang
     // which the footer buttons can switch purely for reading in another language.
     storeConsent(choice, pageLocale);
+    decidedLocale = pageLocale;
     applyConsent(choice);
-    hide();
+    hideBanner();
   }
 
-  function hide() {
-    if (!hostEl) return;
+  function closeNow() {
+    hideTimer = null;
+    var dialog = shadowRoot && shadowRoot.querySelector('dialog');
+    if (dialog && dialog.open) {
+      // close() holt den Dialog aus dem Top-Layer; display:none allein liesse die Seite inert.
+      if (dialog.close) dialog.close();
+      dialog.removeAttribute('open');
+    }
+    if (hostEl) hostEl.style.display = 'none';
+    document.body.style.paddingBottom = '';
+    setLock(false);
+  }
+
+  function hideBanner() {
+    if (!hostEl || hideTimer) return;
     var reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     var el = shadowRoot && shadowRoot.querySelector('.vc-root');
     if (reduceMotion || !el) {
-      hostEl.style.display = 'none';
+      closeNow();
       return;
     }
-    // Slide-down + fade on dismiss (.vc-leaving, see styleBlock), THEN
-    // display:none once the transition actually finishes -- setting display
-    // none immediately would skip the transition entirely. transitionend is
-    // the real signal; the timeout is only a fallback in case it never fires
-    // (e.g. the property that ends up not changing on a given browser).
+    // Slide-down + fade (.vc-leaving), dann schliessen.
     el.classList.add('vc-leaving');
-    var done = false;
-    var finish = function () {
-      if (done) return;
-      done = true;
-      if (hostEl) hostEl.style.display = 'none';
-    };
-    el.addEventListener('transitionend', finish, { once: true });
-    setTimeout(finish, 420);
+    hideTimer = window.setTimeout(closeNow, 340);
   }
 
-  function show(view) {
+  function show(view, mode) {
+    window.clearTimeout(hideTimer);
+    hideTimer = null;
     ensureHost();
+    hostEl.style.display = ''; // vor render(): showModal/focus brauchen ein sichtbares Host
     state.view = view || 'main';
+    state.mode = mode || 'modal';
+    setLock(state.mode === 'modal');
     render();
-    if (hostEl) hostEl.style.display = '';
+    // Platz unter der Leiste, damit auch das Seitenende erreichbar bleibt.
+    document.body.style.paddingBottom = state.mode === 'bar'
+      ? shadowRoot.querySelector('.vc-card').offsetHeight + 24 + 'px'
+      : '';
   }
 
   // ------------------------------------------------------------------
@@ -625,16 +773,29 @@
         marketing: !!stored.choice.marketing
       };
       applyConsent(state.choice);
-    } else if (!isHiddenPath()) {
-      show('main');
+    } else {
+      // Rechtsseiten: nur nicht sperrende Leiste.
+      show('main', isHiddenPath() ? 'bar' : 'modal');
     }
   }
+
+  // Sofort sperren (Skript laeuft im <head>), nicht erst bei DOMContentLoaded.
+  if (!hasAnswer() && !isHiddenPath()) setLock(true);
 
   if (document.body) {
     boot();
   } else {
     document.addEventListener('DOMContentLoaded', boot);
   }
+
+  // Antwort in einem anderen Tab gegeben: hier uebernehmen.
+  window.addEventListener('storage', function (ev) {
+    if (ev.key !== consentKeyForLocale(pageLocale)) return;
+    var stored = readStoredConsent(pageLocale);
+    if (!stored) return;
+    applyConsent(stored.choice);
+    hideBanner();
+  });
 
   window.VgcCookieConsent = {
     openSettings: function () {
@@ -647,7 +808,9 @@
             marketing: !!stored.choice.marketing
           };
         }
-        show('settings');
+        // Rechtsseiten ohne Antwort nie sperren, auch nicht ueber die Fusszeile.
+        show('settings', !hasAnswer() && isHiddenPath() ? 'bar' : 'modal');
+        focusTitle();
       }
       if (document.body) openNow();
       else document.addEventListener('DOMContentLoaded', openNow);

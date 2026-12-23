@@ -73,13 +73,13 @@ const consentHideOnPaths = Array.from(
 <!doctype html>
 <html lang={htmlLang[lang]}>
   <head>
-    <!-- Consent Mode v2 default — MUST run before the GTM container and the
-         direct gtag.js below, so every Google tag reads a denied-by-default
+    <!-- Consent Mode v2 default — MUST run before the GTM container (it also
+         loads Google Analytics 4 G-320BN5MD26), so every Google tag reads a denied-by-default
          signal on its very first ping. The banner (/cookie-banner/banner.js)
          later flips this to granted after consent. Advanced mode: a visitor who
          rejects still produces anonymous, cookieless, modelled signals rather
-         than a hard request block. The existing GTM + gtag.js loads are left
-         exactly as they were — only gated by this preceding default. -->
+         than a hard request block. The existing GTM load is left
+         exactly as it was — only gated by this preceding default. -->
     <script is:inline>
       window.dataLayer = window.dataLayer || [];
       function gtag(){dataLayer.push(arguments);}
@@ -98,15 +98,6 @@ j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
 'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
 })(window,document,'script','dataLayer','GTM-PQGDF9SF');</script>
     <!-- End Google Tag Manager -->
-    <!-- Google tag (gtag.js) -->
-    <script is:inline async src="https://www.googletagmanager.com/gtag/js?id=G-320BN5MD26"></script>
-    <script is:inline>
-      window.dataLayer = window.dataLayer || [];
-      function gtag(){dataLayer.push(arguments);}
-      gtag('js', new Date());
-      gtag('config', 'G-320BN5MD26');
-    </script>
-    <!-- End Google tag (gtag.js) -->
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/png" href="/favicon-96x96.png" sizes="96x96" />
@@ -144,7 +135,7 @@ j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
     <!--
       Cookie-consent banner (UI + Consent Mode v2 update). Config is set here,
       the engine at /cookie-banner/banner.js reads it. The engine NEVER loads or
-      alters a Google tag — the GTM container and gtag.js above stay untouched;
+      alters a Google tag — the GTM container above stays untouched;
       it only renders the decision panel and calls gtag('consent','update',...).
       Service list below reflects the site's actually-active services (verified
       live 14.09.2026): Google Analytics 4 (G-320BN5MD26), Google Ads incl.
@@ -162,7 +153,7 @@ j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
         markUrl: '/images/logo-footer.svg',
         consentStorageKey: 'vgc_cookie_consent_v1',
         consentTtlDays: 180,
-        bannerVersion: '1.0.0',
+        bannerVersion: '1.1.1',
         colors: {
           barTop: '#c0692c',
           barBottom: '#a4521f',
